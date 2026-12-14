@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GoalLoop KPI dashboard</title>
+<style>
+:root{--bg:#0d1520;--panel:#142030;--line:#25364d;--text:#e7eef6;--muted:#8fa2b8;--ok:#3ddbb0;--warn:#f2b441;--bad:#ff6b6b;--r:10px}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:15px/1.5 "Segoe UI",system-ui,-apple-system,sans-serif}
+.wrap{display:grid;grid-template-columns:320px 1fr;gap:20px;max-width:1280px;margin:0 auto;padding:20px}
+@media(max-width:900px){.wrap{grid-template-columns:1fr}}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);padding:16px;margin-bottom:16px}
+h1{font-size:26px;margin:0 0 4px}h2{font-size:16px;margin:0 0 10px}
+.sub{color:var(--muted);font-size:13px;margin:0 0 14px}
+label{display:block;font-size:13px;color:var(--muted);margin:10px 0 4px}
+input,textarea,select{width:100%;background:#0d1827;color:var(--text);border:1px solid var(--line);border-radius:8px;padding:8px 10px;font:inherit}
+textarea{min-height:64px;resize:vertical}
+input:focus-visible,textarea:focus-visible,select:focus-visible,button:focus-visible{outline:2px solid var(--ok);outline-offset:1px}
+.row{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+button{margin-top:12px;background:var(--ok);color:#06251d;border:0;border-radius:8px;padding:9px 14px;font:inherit;font-weight:600;cursor:pointer}
+button.alt{background:#22344b;color:var(--text)}
+button:disabled{opacity:.5;cursor:not-allowed}
+.note{font-size:12px;color:var(--muted);margin-top:8px}
+#status{padding:10px 14px;border-radius:var(--r);border:1px solid var(--line);background:var(--panel);margin-bottom:16px;font-size:14px}
+#status.running{border-color:var(--warn)}#status.error{border-color:var(--bad);color:var(--bad)}#status.done{border-color:var(--ok)}
+.tag{font-size:12px;background:#22344b;color:var(--warn);padding:2px 8px;border-radius:99px;vertical-align:middle;margin-left:8px}
+.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px;margin:14px 0}
+.tile{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);padding:14px}
+.tile b{display:block;font-size:30px;line-height:1.1;margin:2px 0}
+.tile span{color:var(--muted);font-size:13px}
+.tile.main b{color:var(--ok)}
+.goal{display:grid;grid-template-columns:200px 1fr 50px;gap:10px;align-items:center;margin:8px 0;font-size:13px}
+.bar{height:8px;background:#0d1827;border-radius:99px;overflow:hidden}.bar i{display:block;height:100%;background:var(--ok)}
+table{width:100%;border-collapse:collapse;font-size:13px}th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line)}th{color:var(--muted);font-weight:500}
+.pill{padding:1px 8px;border-radius:99px;font-size:12px}.pill.y{background:#10382f;color:var(--ok)}.pill.n{background:#3a1d22;color:var(--bad)}
+svg{width:100%;height:auto;display:block}
+.empty{color:var(--muted);padding:20px 0}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <aside>
+    <div class="panel">
+      <h2>Simulation</h2>
+      <label for="simN">Synthetic runs (1-100)</label>
+      <input id="simN" type="number" min="1" max="100" value="40">
+      <p class="note">Replaces the current KPI history. The old file is saved as kpi_runs.backup.json.</p>
+      <button id="simBtn" class="alt">Start simulation</button>
+    </div>
+    <div class="panel">
+      <h2>Live run</h2>
+      <label for="uc">Use case</label>
+      <input id="uc" value="Find the BinaryGap of a positive integer">
+      <label for="goals">Goals (comma-separated)</label>
+      <textarea id="goals">Simple to understand, Functionally correct, Handles edge cases, Positive integer input only</textarea>
+      <label for="model">NVIDIA model ID</label>
+      <input id="model" value="meta/llama-3.3-70b-instruct">
+      <div class="row">
+        <div><label for="iters">Max iterations (1-10)</label><input id="iters" type="number" min="1" max="10" value="5"></div>
+        <div><label for="budget">Token budget (optional)</label><input id="budget" type="number" placeholder="e.g. 40000"></div>
+      </div>
+      <button id="liveBtn">Start live run</button>
+      <p class="note">Needs NVIDIA_API_KEY in your .env file.</p>
+    </div>
+  </aside>
+
+  <main>
+    <div id="status" role="status">Ready</div>
+    <h1>GoalLoop KPI dashboard <span class="tag" id="simTag" hidden>Simulated data</span></h1>
+    <p class="sub" id="meta"></p>
+    <label for="filter" style="margin-top:0">Use case</label>
+    <select id="filter" style="max-width:340px"><option value="all">All use cases</option></select>
+
+    <div class="tiles" id="tiles"></div>
+
+    <div class="panel"><h2>Goal attainment over time</h2><p class="sub">Share of the last 10 runs that met every goal (rolling).</p><div id="chart"></div></div>
+    <div class="panel"><h2>Attainment per goal</h2><div id="goalsBars"></div></div>
+    <div class="panel"><h2>Recent runs</h2><div id="recent"></div></div>
+  </main>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+const fmt = (v, s = "") => v === null || v === undefined ? "n/a" : v + s;
+const kfmt = n => n === null ? "n/a" : n >= 1000 ? (n / 1000).toFixed(1) + "k" : n;
+let polling = null;
+
+async function api(path, body) {
+  const r = await fetch(path, body ? {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)} : {});
+  const j = await r.json();
+  if (!r.ok) throw new Error(j.error || "Request failed");
+  return j;
+}
+
+function setStatus(s) {
+  const el = $("status");
+  el.textContent = s.message;
+  el.className = s.status;
+  const busy = s.status === "running";
+  $("simBtn").disabled = $("liveBtn").disabled = busy;
+}
+
+async function load() {
+  const k = await api("/api/kpis?use_case=" + encodeURIComponent($("filter").value));
+  const cur = $("filter").value;
+  $("filter").innerHTML = '<option value="all">All use cases</option>' + k.use_cases.map(u => `<option ${u === cur ? "selected" : ""}>${u}</option>`).join("");
+  $("meta").textContent = k.runs ? `${k.runs} runs · updated ${k.last_updated}` : "No runs yet. Start a simulation or a live run.";
+  $("simTag").hidden = !k.recent.some(r => r.simulated);
+  if (!k.runs) { $("tiles").innerHTML = '<div class="empty">No data yet.</div>'; $("chart").innerHTML = $("goalsBars").innerHTML = $("recent").innerHTML = ""; return; }
+  const tiles = [
+    ["Goal attainment", fmt(k.goal_attainment, "%"), `${k.successes} of ${k.runs} runs met all goals`, "main"],
+    ["Iterations to success", fmt(k.iterations_to_success), `average loops, cap ${k.iteration_cap}`],
+    ["Test pass rate", fmt(k.test_pass_rate, "%"), "executable tests: the objective signal"],
+    ["Judge-test agreement", fmt(k.judge_test_agreement, "%"), `across ${k.iterations_logged} iterations`],
+    ["Tokens per run", kfmt(k.tokens_per_run), "all LLM calls combined"],
+    ["Time per run", fmt(k.seconds_per_run, " s"), "wall-clock"],
+  ];
+  $("tiles").innerHTML = tiles.map(t => `<div class="tile ${t[3] || ""}"><span>${t[0]}</span><b>${t[1]}</b><span>${t[2]}</span></div>`).join("");
+  drawChart(k.rolling);
+  $("goalsBars").innerHTML = Object.entries(k.per_goal).map(([g, v]) =>
+    `<div class="goal"><span>${g}</span><div class="bar"><i style="width:${v}%"></i></div><span>${v}%</span></div>`).join("") || '<div class="empty">No per-goal data.</div>';
+  $("recent").innerHTML = `<table><tr><th>Run</th><th>Use case</th><th>Result</th><th>Loops</th><th>Tokens</th><th>Time</th></tr>` +
+    k.recent.map(r => `<tr><td>${r.id}</td><td>${r.use_case}</td><td><span class="pill ${r.success ? "y" : "n"}">${r.success ? "met" : "not met"}</span></td><td>${r.iteration_count}</td><td>${kfmt(r.tokens)}</td><td>${r.seconds}s</td></tr>`).join("") + "</table>";
+}
+
+function drawChart(pts) {
+  const W = 700, H = 260, L = 40, B = 24, T = 10, R = 10;
+  const x = i => L + (pts.length < 2 ? 0 : i * (W - L - R) / (pts.length - 1));
+  const y = v => T + (H - T - B) * (1 - v / 100);
+  let g = [0, 25, 50, 75, 100].map(v => `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="#25364d"/><text x="${L - 6}" y="${y(v) + 4}" text-anchor="end" fill="#8fa2b8" font-size="11">${v}%</text>`).join("");
+  const line = pts.map((v, i) => `${i ? "L" : "M"}${x(i)},${y(v)}`).join(" ");
+  $("chart").innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Rolling goal attainment">${g}<path d="${line}" fill="none" stroke="#3ddbb0" stroke-width="2.5" stroke-linejoin="round"/><text x="${L}" y="${H - 6}" fill="#8fa2b8" font-size="11">run 1</text><text x="${W - R}" y="${H - 6}" text-anchor="end" fill="#8fa2b8" font-size="11">run ${pts.length}</text></svg>`;
+}
+
+function watch() {
+  clearInterval(polling);
+  polling = setInterval(async () => {
+    const s = await api("/api/status"); setStatus(s);
+    if (s.status !== "running") { clearInterval(polling); load(); }
+  }, 1500);
+}
+
+$("simBtn").onclick = async () => {
+  try { setStatus(await api("/api/simulate", {runs: +$("simN").value || 40})); load(); }
+  catch (e) { setStatus({status: "error", message: e.message}); }
+};
+$("liveBtn").onclick = async () => {
+  try {
+    setStatus(await api("/api/live", {use_case: $("uc").value, goals: $("goals").value, model: $("model").value,
+      max_iterations: $("iters").value, token_budget: $("budget").value}));
+    watch();
+  } catch (e) { setStatus({status: "error", message: e.message}); }
+};
+$("filter").onchange = load;
+api("/api/status").then(s => { setStatus(s); if (s.status === "running") watch(); });
+load();
+</script>
+</body>
+</html>
